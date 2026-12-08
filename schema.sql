@@ -1,0 +1,25 @@
+-- Esquema PostgreSQL (Neon / Supabase) - Se crea automáticamente al iniciar server.js
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  nickname TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+  participa BOOLEAN NOT NULL DEFAULT TRUE,
+  photo TEXT,
+  colores TEXT DEFAULT '',
+  entretenimiento TEXT DEFAULT '',
+  snacks TEXT DEFAULT '',
+  talla TEXT DEFAULT '',
+  no_quiero TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignments (
+  giver_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  receiver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+);
