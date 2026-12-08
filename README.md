@@ -22,7 +22,3 @@ Aplicación web para intercambio de Amigo Secreto lista para desplegar gratis en
 3. En la sección **Environment Variables**, agrega:
    - Key: `DATABASE_URL` | Value: *(pega tu enlace de PostgreSQL del paso 1)*
 4. Haz clic en **Create Web Service**. En 1–2 minutos te dará tu enlace público (ej. `https://amigosecreto.onrender.com`).
-
-## Acceso inicial
-- **Usuario administrador:** `admin`
-- **Contraseña:** `admin123`
