@@ -47,6 +47,8 @@ async function initDB() {
   }
   if (!(await getSetting('presupuesto'))) await setSetting('presupuesto', '$300 MXN');
   if (!(await getSetting('tematica'))) await setSetting('tematica', 'Libre');
+  if ((await getSetting('hora', null)) === null) await setSetting('hora', 'Por definir');
+  if ((await getSetting('lugar', null)) === null) await setSetting('lugar', 'Por definir');
 
   const adminCheck = await pool.query('SELECT 1 FROM users WHERE is_admin = TRUE LIMIT 1');
   if (adminCheck.rowCount === 0) {
@@ -56,6 +58,43 @@ async function initDB() {
     );
     console.log('Usuario admin creado: admin / admin123 (cámbiala o edita tu perfil al entrar)');
   }
+}
+
+// Busca una permutación sin puntos fijos respetando reglas dirigidas (giver -> receiver prohibido)
+function solveDerangement(ids, forbiddenMap, maxAttempts = 2000) {
+  const n = ids.length;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const candidates = ids.slice();
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    const result = new Map();
+    const used = new Set();
+    let ok = true;
+
+    for (let i = 0; i < n; i++) {
+      const giver = ids[i];
+      const blocked = forbiddenMap.get(giver) || new Set();
+      let picked = null;
+      for (let k = 0; k < n; k++) {
+        const cand = candidates[(i + k) % n];
+        if (cand !== giver && !used.has(cand) && !blocked.has(cand)) {
+          picked = cand;
+          break;
+        }
+      }
+      if (picked === null) {
+        ok = false;
+        break;
+      }
+      result.set(giver, picked);
+      used.add(picked);
+    }
+
+    if (ok) return result;
+  }
+  return null;
 }
 
 // ---------- App ----------
@@ -184,11 +223,48 @@ app.put('/api/profile', auth, upload.single('photo'), async (req, res, next) => 
   } catch (err) { next(err); }
 });
 
+app.put('/api/account', auth, async (req, res, next) => {
+  try {
+    const { username, new_password, current_password } = req.body || {};
+    if (!current_password || !bcrypt.compareSync(String(current_password), req.user.password_hash)) {
+      return res.status(401).json({ error: 'La contraseña actual es incorrecta' });
+    }
+    const uname = String(username || '').trim().toLowerCase();
+    if (!uname) {
+      return res.status(400).json({ error: 'El nombre de usuario no puede estar vacío' });
+    }
+    if (uname.length > 40) {
+      return res.status(400).json({ error: 'El usuario es demasiado largo' });
+    }
+    if (uname !== req.user.username) {
+      const exists = await pool.query('SELECT 1 FROM users WHERE username = $1 AND id <> $2', [uname, req.user.id]);
+      if (exists.rowCount > 0) {
+        return res.status(409).json({ error: 'Ese usuario ya está en uso por otra persona' });
+      }
+    }
+    let passwordHash = req.user.password_hash;
+    if (new_password && String(new_password).trim()) {
+      if (String(new_password).length < 4) {
+        return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 4 caracteres' });
+      }
+      passwordHash = bcrypt.hashSync(String(new_password), 10);
+    }
+    const { rows } = await pool.query(
+      'UPDATE users SET username = $1, password_hash = $2 WHERE id = $3 RETURNING *',
+      [uname, passwordHash, req.user.id]
+    );
+    setCookie(res, rows[0]);
+    res.json({ ok: true, user: publicUser(rows[0]) });
+  } catch (err) { next(err); }
+});
+
 app.get('/api/event', auth, async (req, res, next) => {
   try {
     res.json({
       presupuesto: await getSetting('presupuesto'),
-      tematica: await getSetting('tematica')
+      tematica: await getSetting('tematica'),
+      hora: await getSetting('hora'),
+      lugar: await getSetting('lugar')
     });
   } catch (err) { next(err); }
 });
@@ -232,6 +308,8 @@ app.put('/api/admin/event', auth, adminOnly, async (req, res, next) => {
   try {
     await setSetting('presupuesto', String(req.body.presupuesto || '').slice(0, 100));
     await setSetting('tematica', String(req.body.tematica || '').slice(0, 200));
+    await setSetting('hora', String(req.body.hora || '').slice(0, 150));
+    await setSetting('lugar', String(req.body.lugar || '').slice(0, 200));
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
@@ -252,6 +330,86 @@ app.put('/api/admin/users/:id/participa', auth, adminOnly, async (req, res, next
   } catch (err) { next(err); }
 });
 
+app.delete('/api/admin/users/:id', auth, adminOnly, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId)) {
+      return res.status(400).json({ error: 'ID inválido' });
+    }
+    if (targetId === req.user.id) {
+      return res.status(400).json({ error: 'No puedes eliminar tu propia cuenta de administrador' });
+    }
+    await client.query('BEGIN');
+    await client.query('DELETE FROM assignments');
+    const del = await client.query('DELETE FROM users WHERE id = $1', [targetId]);
+    if (del.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+    await client.query('COMMIT');
+    res.json({ ok: true });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+app.get('/api/admin/exclusions', auth, adminOnly, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT e.id, e.giver_id, e.receiver_id,
+              g.nickname AS giver_nickname, r.nickname AS receiver_nickname
+       FROM exclusions e
+       JOIN users g ON g.id = e.giver_id
+       JOIN users r ON r.id = e.receiver_id
+       ORDER BY LOWER(g.nickname), LOWER(r.nickname)`
+    );
+    res.json(rows);
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/exclusions', auth, adminOnly, async (req, res, next) => {
+  try {
+    const giverId = Number(req.body?.giver_id);
+    const receiverId = Number(req.body?.receiver_id);
+    if (!Number.isInteger(giverId) || !Number.isInteger(receiverId)) {
+      return res.status(400).json({ error: 'Selecciona ambos participantes' });
+    }
+    if (giverId === receiverId) {
+      return res.status(400).json({ error: 'Una persona ya no puede tocarse a sí misma por defecto' });
+    }
+    const { rows } = await pool.query(
+      `INSERT INTO exclusions(giver_id, receiver_id)
+       VALUES($1, $2)
+       ON CONFLICT(giver_id, receiver_id) DO UPDATE SET receiver_id = EXCLUDED.receiver_id
+       RETURNING id, giver_id, receiver_id`,
+      [giverId, receiverId]
+    );
+    const names = await pool.query(
+      `SELECT e.id, e.giver_id, e.receiver_id,
+              g.nickname AS giver_nickname, r.nickname AS receiver_nickname
+       FROM exclusions e
+       JOIN users g ON g.id = e.giver_id
+       JOIN users r ON r.id = e.receiver_id
+       WHERE e.id = $1`,
+      [rows[0].id]
+    );
+    res.json(names.rows[0]);
+  } catch (err) { next(err); }
+});
+
+app.delete('/api/admin/exclusions/:id', auth, adminOnly, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID inválido' });
+    await pool.query('DELETE FROM exclusions WHERE id = $1', [id]);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
 app.post('/api/admin/draw', auth, adminOnly, async (req, res, next) => {
   const client = await pool.connect();
   try {
@@ -260,15 +418,26 @@ app.post('/api/admin/draw', auth, adminOnly, async (req, res, next) => {
     if (ids.length < 3) {
       return res.status(400).json({ error: 'Se necesitan al menos 3 participantes' });
     }
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = crypto.randomInt(i + 1);
-      [ids[i], ids[j]] = [ids[j], ids[i]];
+
+    const activeSet = new Set(ids);
+    const exRows = await client.query('SELECT giver_id, receiver_id FROM exclusions');
+    const forbiddenMap = new Map(ids.map(id => [id, new Set()]));
+    for (const ex of exRows.rows) {
+      if (activeSet.has(ex.giver_id) && activeSet.has(ex.receiver_id)) {
+        forbiddenMap.get(ex.giver_id).add(ex.receiver_id);
+      }
     }
+
+    const assigned = solveDerangement(ids, forbiddenMap);
+    if (!assigned) {
+      return res.status(400).json({
+        error: 'Las restricciones actuales impiden armar un sorteo válido para todos. Quita alguna restricción e inténtalo de nuevo.'
+      });
+    }
+
     await client.query('BEGIN');
     await client.query('DELETE FROM assignments');
-    for (let i = 0; i < ids.length; i++) {
-      const giver = ids[i];
-      const receiver = ids[(i + 1) % ids.length];
+    for (const [giver, receiver] of assigned.entries()) {
       await client.query('INSERT INTO assignments(giver_id, receiver_id) VALUES($1, $2)', [giver, receiver]);
     }
     await client.query('COMMIT');
@@ -279,6 +448,13 @@ app.post('/api/admin/draw', auth, adminOnly, async (req, res, next) => {
   } finally {
     client.release();
   }
+});
+
+app.delete('/api/admin/draw', auth, adminOnly, async (req, res, next) => {
+  try {
+    await pool.query('DELETE FROM assignments');
+    res.json({ ok: true });
+  } catch (err) { next(err); }
 });
 
 app.use(express.static(path.join(__dirname, 'public')));

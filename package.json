@@ -1,6 +1,6 @@
 {
   "name": "amigo-secreto",
-  "version": "2.0.0",
+  "version": "4.0.0",
   "description": "Intercambio de Amigo Secreto Familiar (Cloud Ready)",
   "main": "server.js",
   "engines": {
