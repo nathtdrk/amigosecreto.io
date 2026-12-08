@@ -53,8 +53,12 @@ const views = {
   async home() {
     nav('home'); const ev = await api('/api/event');
     app.innerHTML = `<h2>Hola, ${esc(me.nickname)}</h2>
-    <div class="info"><div class="card"><span>Presupuesto de este año</span><b>${esc(ev.presupuesto)}</b></div>
-    <div class="card"><span>Temática</span><b>${esc(ev.tematica)}</b></div></div>
+    <div class="info">
+      <div class="card"><span>Presupuesto de este año</span><b>${esc(ev.presupuesto)}</b></div>
+      <div class="card"><span>Temática</span><b>${esc(ev.tematica)}</b></div>
+      <div class="card"><span>Fecha y hora</span><b>${esc(ev.hora || 'Por definir')}</b></div>
+      <div class="card"><span>Lugar</span><b>${esc(ev.lugar || 'Por definir')}</b></div>
+    </div>
     <button class="btn big" id="rev">Da clic para conocer a tu amigo secreto</button>`;
     $('#rev').onclick = views.reveal;
   },
@@ -79,8 +83,15 @@ const views = {
     <label>Dulces o snacks favoritos</label><textarea name="snacks" rows="2">${esc(me.snacks)}</textarea>
     <label>Talla de ropa o calzado (opcional)</label><input name="talla" value="${esc(me.talla)}">
     <label>Cosas que definitivamente NO quiero</label><textarea name="no_quiero" rows="2">${esc(me.no_quiero)}</textarea>
-    <button class="btn">Guardar mi perfil</button></form></div>`;
+    <button class="btn">Guardar mi perfil</button></form></div>
+    <div class="card"><h2>Usuario y contraseña</h2><form id="acc">
+    <label>Usuario para iniciar sesión</label><input name="username" value="${esc(me.username)}" required autocapitalize="none" autocorrect="off" autocomplete="username">
+    <label>Nueva contraseña (déjalo vacío si no deseas cambiarla)</label><input name="new_password" id="npw" type="password" placeholder="Mínimo 4 caracteres" autocomplete="new-password">
+    <label class="check"><input type="checkbox" id="shownpw"> Mostrar nueva contraseña</label>
+    <label>Contraseña actual (obligatoria para confirmar cambios)</label><input name="current_password" id="cpw" type="password" required autocomplete="current-password">
+    <button class="btn alt">Actualizar usuario / contraseña</button></form></div>`;
     $('#ph').onchange = e => { const f = e.target.files[0]; if (f) { $('#pv').src = URL.createObjectURL(f); $('#pv').style.visibility = 'visible'; } };
+    $('#shownpw').onchange = e => { $('#npw').type = e.target.checked ? 'text' : 'password'; };
     $('#f').onsubmit = async e => {
       e.preventDefault(); const b = e.target.querySelector('.btn'); b.disabled = true; b.textContent = 'Guardando...';
       try {
@@ -90,22 +101,94 @@ const views = {
       } catch (err) { toast(err.message); }
       b.disabled = false; b.textContent = 'Guardar mi perfil';
     };
+    $('#acc').onsubmit = async e => {
+      e.preventDefault(); const b = e.target.querySelector('.btn'); b.disabled = true; b.textContent = 'Actualizando...';
+      try {
+        const r = await api('/api/account', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+        me = r.user; $('#npw').value = ''; $('#cpw').value = ''; toast('Datos de acceso actualizados');
+      } catch (err) { toast(err.message); }
+      b.disabled = false; b.textContent = 'Actualizar usuario / contraseña';
+    };
   },
   async admin() {
-    nav('admin'); const [ev, users] = await Promise.all([api('/api/event'), api('/api/admin/users')]);
+    nav('admin'); const [ev, users, exclusions] = await Promise.all([api('/api/event'), api('/api/admin/users'), api('/api/admin/exclusions')]);
+    const opts = users.map(u => `<option value="${u.id}">${esc(u.nickname)} (@${esc(u.username)})</option>`).join('');
     app.innerHTML = `<div class="card"><h2>Configuración del evento</h2><form id="ev">
     <label>Presupuesto</label><input name="presupuesto" value="${esc(ev.presupuesto)}">
     <label>Temática</label><input name="tematica" value="${esc(ev.tematica)}">
-    <button class="btn">Guardar</button></form></div>
+    <label>Fecha y hora</label><input name="hora" value="${esc(ev.hora)}" placeholder="Ej. 24 de diciembre, 8:00 PM">
+    <label>Lugar</label><input name="lugar" value="${esc(ev.lugar)}" placeholder="Ej. Casa de la abuela">
+    <button class="btn">Guardar configuración</button></form></div>
     <div class="card"><h2>Participantes (<span id="cnt"></span>)</h2>
-    ${users.map(u => `<label class="row"><span>${esc(u.nickname)} <small>${esc(u.username)}</small></span><input type="checkbox" data-id="${u.id}" ${u.participa ? 'checked' : ''}></label>`).join('')}</div>
-    <div class="card center"><h2>Sorteo</h2><p class="muted">Si ya hubo sorteo, se reemplazará por completo.</p><button class="btn alt" id="draw">Realizar / Reiniciar sorteo</button></div>`;
+    <p class="muted" style="margin-top:0;font-size:.9rem">Marca quién participa en el sorteo o elimina cuentas que ya no deban estar.</p>
+    <div id="ulist">${users.map(u => `<div class="row" data-row="${u.id}">
+      <span>${esc(u.nickname)} <small>@${esc(u.username)}${u.is_admin ? ' · Admin' : ''}</small></span>
+      <div class="row-actions">
+        <input type="checkbox" title="Participa en el sorteo" data-id="${u.id}" ${u.participa ? 'checked' : ''}>
+        ${u.id !== me.id ? `<button type="button" class="btn danger sm" data-del="${u.id}" data-name="${esc(u.nickname)}">Eliminar</button>` : ''}
+      </div>
+    </div>`).join('')}</div></div>
+    <div class="card"><h2>Restricciones del sorteo</h2>
+    <p class="muted" style="margin-top:0;font-size:.9rem">Indica si a una persona NO le puede tocar otra (por ejemplo, que a X no le toque Y, pero a Y sí le pueda tocar X).</p>
+    <form id="ruleForm" class="rule-form">
+      <select name="giver_id" aria-label="A quién no le toca" required>${opts}</select>
+      <span class="rule-arrow">NO le toca</span>
+      <select name="receiver_id" aria-label="Persona bloqueada" required>${opts}</select>
+      <button type="submit" class="btn sm">Agregar</button>
+    </form>
+    <div id="rlist" style="margin-top:.8rem">${exclusions.length ? exclusions.map(ex => `<div class="row" data-rule="${ex.id}">
+      <span><b>${esc(ex.giver_nickname)}</b> <small>NO le puede tocar a</small> <b>${esc(ex.receiver_nickname)}</b></span>
+      <button type="button" class="btn danger sm" data-delrule="${ex.id}">Quitar</button>
+    </div>`).join('') : '<p class="muted" id="norules" style="margin:.4rem 0 0">No hay restricciones configuradas.</p>'}</div></div>
+    <div class="card center"><h2>Sorteo</h2>
+    <p class="muted">Realiza el sorteo respetando las restricciones o déjalo en ceros antes de iniciar una nueva ronda.</p>
+    <button class="btn alt" id="draw">Realizar sorteo</button>
+    <button class="btn danger" id="reset" style="margin-top:.7rem">Reiniciar sorteo (dejar en ceros)</button></div>`;
     const count = () => $('#cnt').textContent = document.querySelectorAll('[data-id]:checked').length; count();
-    $('#ev').onsubmit = async e => { e.preventDefault(); try { await api('/api/admin/event', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('Guardado'); } catch (err) { toast(err.message); } };
+    $('#ev').onsubmit = async e => { e.preventDefault(); try { await api('/api/admin/event', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('Configuración guardada'); } catch (err) { toast(err.message); } };
     document.querySelectorAll('[data-id]').forEach(c => c.onchange = async () => { count(); try { await api(`/api/admin/users/${c.dataset.id}/participa`, { method: 'PUT', body: { participa: c.checked } }); } catch (err) { toast(err.message); } });
+    document.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
+      if (!confirm(`¿Seguro que deseas eliminar permanentemente a "${btn.dataset.name}"? También se reiniciará cualquier sorteo activo.`)) return;
+      try {
+        await api(`/api/admin/users/${btn.dataset.del}`, { method: 'DELETE' });
+        toast('Usuario eliminado y sorteo dejado en ceros');
+        views.admin();
+      } catch (err) { toast(err.message); }
+    });
+    const bindRuleDelete = btn => {
+      btn.onclick = async () => {
+        try {
+          await api(`/api/admin/exclusions/${btn.dataset.delrule}`, { method: 'DELETE' });
+          btn.closest('[data-rule]').remove();
+          if (!$('[data-rule]')) $('#rlist').innerHTML = '<p class="muted" id="norules" style="margin:.4rem 0 0">No hay restricciones configuradas.</p>';
+          toast('Restricción eliminada');
+        } catch (err) { toast(err.message); }
+      };
+    };
+    document.querySelectorAll('[data-delrule]').forEach(bindRuleDelete);
+    $('#ruleForm').onsubmit = async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target));
+      try {
+        const created = await api('/api/admin/exclusions', { method: 'POST', body });
+        if ($('#norules')) $('#norules').remove();
+        const div = document.createElement('div');
+        div.className = 'row';
+        div.dataset.rule = created.id;
+        div.innerHTML = `<span><b>${esc(created.giver_nickname)}</b> <small>NO le puede tocar a</small> <b>${esc(created.receiver_nickname)}</b></span>
+          <button type="button" class="btn danger sm" data-delrule="${created.id}">Quitar</button>`;
+        $('#rlist').appendChild(div);
+        bindRuleDelete(div.querySelector('[data-delrule]'));
+        toast('Restricción guardada');
+      } catch (err) { toast(err.message); }
+    };
     $('#draw').onclick = async () => {
-      if (!confirm('¿Seguro? Se realizará un nuevo sorteo y se borrará el anterior.')) return;
+      if (!confirm('¿Seguro? Se realizará un nuevo sorteo respetando las restricciones configuradas.')) return;
       try { const r = await api('/api/admin/draw', { method: 'POST' }); toast(`Sorteo realizado con ${r.participantes} participantes`); } catch (err) { toast(err.message); }
+    };
+    $('#reset').onclick = async () => {
+      if (!confirm('¿Seguro que deseas borrar el sorteo actual y dejarlo en ceros? Nadie podrá ver un amigo asignado hasta que realices un nuevo sorteo.')) return;
+      try { await api('/api/admin/draw', { method: 'DELETE' }); toast('Sorteo reiniciado en ceros'); } catch (err) { toast(err.message); }
     };
   }
 };
