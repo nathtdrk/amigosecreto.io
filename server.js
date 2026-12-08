@@ -49,6 +49,7 @@ async function initDB() {
   if (!(await getSetting('tematica'))) await setSetting('tematica', 'Libre');
   if ((await getSetting('hora', null)) === null) await setSetting('hora', 'Por definir');
   if ((await getSetting('lugar', null)) === null) await setSetting('lugar', 'Por definir');
+  if ((await getSetting('mostrar_restricciones', null)) === null) await setSetting('mostrar_restricciones', '0');
 
   const adminCheck = await pool.query('SELECT 1 FROM users WHERE is_admin = TRUE LIMIT 1');
   if (adminCheck.rowCount === 0) {
@@ -264,7 +265,8 @@ app.get('/api/event', auth, async (req, res, next) => {
       presupuesto: await getSetting('presupuesto'),
       tematica: await getSetting('tematica'),
       hora: await getSetting('hora'),
-      lugar: await getSetting('lugar')
+      lugar: await getSetting('lugar'),
+      mostrar_restricciones: (await getSetting('mostrar_restricciones', '0')) === '1'
     });
   } catch (err) { next(err); }
 });
@@ -310,6 +312,7 @@ app.put('/api/admin/event', auth, adminOnly, async (req, res, next) => {
     await setSetting('tematica', String(req.body.tematica || '').slice(0, 200));
     await setSetting('hora', String(req.body.hora || '').slice(0, 150));
     await setSetting('lugar', String(req.body.lugar || '').slice(0, 200));
+    await setSetting('mostrar_restricciones', req.body.mostrar_restricciones ? '1' : '0');
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
