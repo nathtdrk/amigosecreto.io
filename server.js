@@ -38,6 +38,9 @@ async function initDB() {
   const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(schema);
   await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS wishlist TEXT DEFAULT ''");
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_code_hash TEXT');
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_expires_at TIMESTAMPTZ');
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_attempts INTEGER NOT NULL DEFAULT 0');
 
   if (!JWT_SECRET) {
     JWT_SECRET = await getSetting('jwt_secret');
@@ -186,6 +189,66 @@ app.post('/api/login', async (req, res, next) => {
     if (!u || !bcrypt.compareSync(String(password || ''), u.password_hash)) {
       return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
     }
+    setCookie(res, u);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/reset-password', async (req, res, next) => {
+  try {
+    const { username, code, new_password } = req.body || {};
+    const uname = String(username || '').trim().toLowerCase();
+    const cleanCode = String(code || '').trim();
+    const newPw = String(new_password || '');
+
+    if (!uname || !cleanCode || !newPw) {
+      return res.status(400).json({ error: 'Completa todos los campos' });
+    }
+    if (newPw.length < 4) {
+      return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 4 caracteres' });
+    }
+
+    const { rows } = await pool.query('SELECT * FROM users WHERE username = $1', [uname]);
+    const u = rows[0];
+
+    if (!u || !u.reset_code_hash || !u.reset_expires_at) {
+      return res.status(400).json({ error: 'Código inválido o vencido. Pide uno nuevo al administrador.' });
+    }
+    if (new Date(u.reset_expires_at).getTime() <= Date.now()) {
+      await pool.query(
+        'UPDATE users SET reset_code_hash = NULL, reset_expires_at = NULL, reset_attempts = 0 WHERE id = $1',
+        [u.id]
+      );
+      return res.status(400).json({ error: 'El código ya expiró. Pide uno nuevo al administrador.' });
+    }
+    if ((u.reset_attempts || 0) >= 5) {
+      await pool.query(
+        'UPDATE users SET reset_code_hash = NULL, reset_expires_at = NULL, reset_attempts = 0 WHERE id = $1',
+        [u.id]
+      );
+      return res.status(400).json({ error: 'Demasiados intentos fallidos. Pide un código nuevo al administrador.' });
+    }
+
+    const valid = bcrypt.compareSync(cleanCode, u.reset_code_hash);
+    if (!valid) {
+      const nextAttempts = (u.reset_attempts || 0) + 1;
+      if (nextAttempts >= 5) {
+        await pool.query(
+          'UPDATE users SET reset_code_hash = NULL, reset_expires_at = NULL, reset_attempts = 0 WHERE id = $1',
+          [u.id]
+        );
+        return res.status(400).json({ error: 'Código bloqueado por seguridad. Pide uno nuevo al administrador.' });
+      }
+      await pool.query('UPDATE users SET reset_attempts = $1 WHERE id = $2', [nextAttempts, u.id]);
+      return res.status(400).json({ error: 'Código incorrecto' });
+    }
+
+    await pool.query(
+      `UPDATE users
+       SET password_hash = $1, reset_code_hash = NULL, reset_expires_at = NULL, reset_attempts = 0
+       WHERE id = $2`,
+      [bcrypt.hashSync(newPw, 10), u.id]
+    );
     setCookie(res, u);
     res.json({ ok: true });
   } catch (err) { next(err); }
@@ -378,6 +441,40 @@ app.put('/api/admin/users/:id/participa', auth, adminOnly, async (req, res, next
   try {
     await pool.query('UPDATE users SET participa = $1 WHERE id = $2', [!!req.body.participa, req.params.id]);
     res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/users/:id/reset-code', auth, adminOnly, async (req, res, next) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId)) {
+      return res.status(400).json({ error: 'ID inválido' });
+    }
+    if (targetId === req.user.id) {
+      return res.status(400).json({ error: 'Puedes cambiar tu propia contraseña desde Mi perfil' });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = bcrypt.hashSync(code, 10);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    const { rows } = await pool.query(
+      `UPDATE users
+       SET reset_code_hash = $1, reset_expires_at = $2, reset_attempts = 0
+       WHERE id = $3
+       RETURNING id, username, nickname`,
+      [codeHash, expiresAt, targetId]
+    );
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+    res.json({
+      ok: true,
+      username: rows[0].username,
+      nickname: rows[0].nickname,
+      code,
+      expires_minutes: 30
+    });
   } catch (err) { next(err); }
 });
 

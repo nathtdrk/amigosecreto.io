@@ -12,7 +12,10 @@ CREATE TABLE IF NOT EXISTS users (
   entretenimiento TEXT DEFAULT '',
   snacks TEXT DEFAULT '',
   talla TEXT DEFAULT '',
-  no_quiero TEXT DEFAULT ''
+  no_quiero TEXT DEFAULT '',
+  reset_code_hash TEXT,
+  reset_expires_at TIMESTAMPTZ,
+  reset_attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS settings (

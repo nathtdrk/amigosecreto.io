@@ -1,7 +1,7 @@
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let me = null;
-function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2800); }
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200); }
 async function api(url, opt = {}) {
   if (opt.body && !(opt.body instanceof FormData)) { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify(opt.body); }
   let r; try { r = await fetch(url, opt); } catch { throw new Error('No hay conexión con el servidor'); }
@@ -39,6 +39,30 @@ function nav(active) {
 }
 
 function authView(mode = 'login') {
+  if (mode === 'reset') {
+    app.innerHTML = `<div class="card"><h2 class="center">Recuperar contraseña</h2>
+    <p class="muted" style="margin-top:0;font-size:.92rem">Pide al administrador del intercambio un código temporal de un solo uso para restablecer tu contraseña.</p>
+    <form id="rf">
+      <label>Tu usuario</label><input name="username" required autocapitalize="none" autocorrect="off" autocomplete="username">
+      <label>Código temporal (6 dígitos)</label><input name="code" required inputmode="numeric" maxlength="6" placeholder="Ej. 482910" autocomplete="one-time-code">
+      <label>Nueva contraseña</label><input name="new_password" id="rpw" type="password" required minlength="4" placeholder="Mínimo 4 caracteres" autocomplete="new-password">
+      <label class="check"><input type="checkbox" id="showrpw"> Mostrar contraseña</label>
+      <button class="btn">Guardar nueva contraseña</button>
+    </form>
+    <p class="center" style="margin:1rem 0 0"><button class="btn link" id="backLogin">Volver a iniciar sesión</button></p></div>`;
+    $('#showrpw').onchange = e => { $('#rpw').type = e.target.checked ? 'text' : 'password'; };
+    $('#backLogin').onclick = () => authView('login');
+    $('#rf').onsubmit = async e => {
+      e.preventDefault();
+      try {
+        await api('/api/reset-password', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+        await start();
+        toast('Contraseña actualizada. ¡Bienvenido de vuelta!');
+      } catch (err) { toast(err.message); }
+    };
+    return;
+  }
+
   const reg = mode === 'register';
   app.innerHTML = `<div class="card"><h2 class="center">${reg ? 'Crear cuenta' : 'Iniciar sesión'}</h2>
   <form id="f">${reg ? `<label>Tu nombre o apodo</label><input name="nickname" required maxlength="40" placeholder="Ej. Lupita">` : ''}
@@ -46,8 +70,10 @@ function authView(mode = 'login') {
   <label>Contraseña</label><input name="password" id="pw" type="password" required autocomplete="${reg ? 'new-password' : 'current-password'}">
   <label class="check"><input type="checkbox" id="showpw"> Mostrar contraseña</label>
   <button class="btn">${reg ? 'Crear mi cuenta' : 'Entrar'}</button></form>
-  <p class="center" style="margin:1rem 0 0"><button class="btn link" id="sw">${reg ? 'Ya tengo cuenta' : 'Soy nuevo, quiero registrarme'}</button></p></div>`;
+  ${reg ? '' : `<p class="center" style="margin:.9rem 0 0"><button class="btn link" id="forgot">¿Olvidaste tu contraseña?</button></p>`}
+  <p class="center" style="margin:.8rem 0 0"><button class="btn link" id="sw">${reg ? 'Ya tengo cuenta' : 'Soy nuevo, quiero registrarme'}</button></p></div>`;
   $('#sw').onclick = () => authView(reg ? 'login' : 'register');
+  if (!reg) $('#forgot').onclick = () => authView('reset');
   $('#showpw').onchange = e => { $('#pw').type = e.target.checked ? 'text' : 'password'; };
   $('#f').onsubmit = async e => {
     e.preventDefault();
@@ -158,11 +184,13 @@ const views = {
     <label>Lugar</label><input name="lugar" value="${esc(ev.lugar)}" placeholder="Ej. Casa de la abuela">
     <button type="submit" class="btn" id="saveEv">Guardar configuración</button></form></div>
     <div class="card"><h2>Participantes (<span id="cnt"></span>)</h2>
-    <p class="muted" style="margin-top:0;font-size:.9rem">Marca quién participa en el sorteo o elimina cuentas que ya no deban estar.</p>
+    <p class="muted" style="margin-top:0;font-size:.9rem">Marca quién participa en el sorteo, genera un código temporal si alguien olvidó su contraseña o elimina cuentas.</p>
+    <div id="codeBox" class="code-box" hidden></div>
     <div id="ulist">${users.map(u => `<div class="row" data-row="${u.id}">
       <span>${esc(u.nickname)} <small>@${esc(u.username)}${u.is_admin ? ' · Admin' : ''}</small></span>
       <div class="row-actions">
         <input type="checkbox" title="Participa en el sorteo" data-id="${u.id}" ${u.participa ? 'checked' : ''}>
+        ${u.id !== me.id ? `<button type="button" class="btn ghost sm" data-resetpw="${u.id}" data-name="${esc(u.nickname)}">Código</button>` : ''}
         ${u.id !== me.id ? `<button type="button" class="btn danger sm" data-del="${u.id}" data-name="${esc(u.nickname)}">Eliminar</button>` : ''}
       </div>
     </div>`).join('')}</div></div>
@@ -211,6 +239,18 @@ const views = {
       } catch (err) { toast(err.message); }
     };
     document.querySelectorAll('[data-id]').forEach(c => c.onchange = async () => { count(); try { await api(`/api/admin/users/${c.dataset.id}/participa`, { method: 'PUT', body: { participa: c.checked } }); } catch (err) { toast(err.message); } });
+    document.querySelectorAll('[data-resetpw]').forEach(btn => btn.onclick = async () => {
+      try {
+        const r = await api(`/api/admin/users/${btn.dataset.resetpw}/reset-code`, { method: 'POST' });
+        const box = $('#codeBox');
+        box.hidden = false;
+        box.innerHTML = `<div>Código temporal para <b>${esc(r.nickname)}</b> (usuario: <b>${esc(r.username)}</b>)</div>
+          <span class="code-val">${esc(r.code)}</span>
+          <small class="muted">Válido por 30 minutos y de un solo uso. Compártelo solo con ${esc(r.nickname)}.</small>`;
+        box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        toast('Código temporal generado');
+      } catch (err) { toast(err.message); }
+    });
     document.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
       if (!confirm(`¿Seguro que deseas eliminar permanentemente a "${btn.dataset.name}"? También se reiniciará cualquier sorteo activo.`)) return;
       try {
