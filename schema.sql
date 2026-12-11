@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
   participa BOOLEAN NOT NULL DEFAULT TRUE,
   photo TEXT,
+  wishlist TEXT DEFAULT '',
   colores TEXT DEFAULT '',
   entretenimiento TEXT DEFAULT '',
   snacks TEXT DEFAULT '',

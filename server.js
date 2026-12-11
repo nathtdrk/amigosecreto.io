@@ -37,6 +37,7 @@ let JWT_SECRET = process.env.JWT_SECRET || '';
 async function initDB() {
   const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(schema);
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS wishlist TEXT DEFAULT ''");
 
   if (!JWT_SECRET) {
     JWT_SECRET = await getSetting('jwt_secret');
@@ -49,7 +50,6 @@ async function initDB() {
   if (!(await getSetting('tematica'))) await setSetting('tematica', 'Libre');
   if ((await getSetting('hora', null)) === null) await setSetting('hora', 'Por definir');
   if ((await getSetting('lugar', null)) === null) await setSetting('lugar', 'Por definir');
-  if ((await getSetting('mostrar_restricciones', null)) === null) await setSetting('mostrar_restricciones', '0');
 
   const adminCheck = await pool.query('SELECT 1 FROM users WHERE is_admin = TRUE LIMIT 1');
   if (adminCheck.rowCount === 0) {
@@ -134,6 +134,7 @@ const publicUser = u => ({
   is_admin: !!u.is_admin,
   participa: !!u.participa,
   photo: u.photo,
+  wishlist: u.wishlist || '',
   colores: u.colores,
   entretenimiento: u.entretenimiento,
   snacks: u.snacks,
@@ -197,6 +198,53 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', auth, (req, res) => res.json(publicUser(req.user)));
 
+app.get('/api/members', auth, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT id, nickname, photo, wishlist, colores, entretenimiento, snacks, talla, no_quiero FROM users ORDER BY LOWER(nickname)'
+    );
+    res.json(rows.map(m => ({
+      id: m.id,
+      nickname: m.nickname,
+      photo: m.photo,
+      wishlist: m.wishlist || '',
+      colores: m.colores || '',
+      entretenimiento: m.entretenimiento || '',
+      snacks: m.snacks || '',
+      talla: m.talla || '',
+      no_quiero: m.no_quiero || ''
+    })));
+  } catch (err) { next(err); }
+});
+
+app.get('/api/members/:id', auth, async (req, res, next) => {
+  try {
+    const memberId = Number(req.params.id);
+    if (!Number.isInteger(memberId)) {
+      return res.status(400).json({ error: 'ID inválido' });
+    }
+    const { rows } = await pool.query(
+      'SELECT id, nickname, photo, wishlist, colores, entretenimiento, snacks, talla, no_quiero FROM users WHERE id = $1',
+      [memberId]
+    );
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'Integrante no encontrado' });
+    }
+    const m = rows[0];
+    res.json({
+      id: m.id,
+      nickname: m.nickname,
+      photo: m.photo,
+      wishlist: m.wishlist || '',
+      colores: m.colores || '',
+      entretenimiento: m.entretenimiento || '',
+      snacks: m.snacks || '',
+      talla: m.talla || '',
+      no_quiero: m.no_quiero || ''
+    });
+  } catch (err) { next(err); }
+});
+
 app.put('/api/profile', auth, upload.single('photo'), async (req, res, next) => {
   try {
     const b = req.body || {};
@@ -207,11 +255,12 @@ app.put('/api/profile', auth, upload.single('photo'), async (req, res, next) => 
     }
     const { rows } = await pool.query(
       `UPDATE users
-       SET nickname = $1, photo = $2, colores = $3, entretenimiento = $4, snacks = $5, talla = $6, no_quiero = $7
-       WHERE id = $8 RETURNING *`,
+       SET nickname = $1, photo = $2, wishlist = $3, colores = $4, entretenimiento = $5, snacks = $6, talla = $7, no_quiero = $8
+       WHERE id = $9 RETURNING *`,
       [
         cut(b.nickname).trim() || req.user.nickname,
         photo,
+        cut(b.wishlist),
         cut(b.colores),
         cut(b.entretenimiento),
         cut(b.snacks),
@@ -265,8 +314,7 @@ app.get('/api/event', auth, async (req, res, next) => {
       presupuesto: await getSetting('presupuesto'),
       tematica: await getSetting('tematica'),
       hora: await getSetting('hora'),
-      lugar: await getSetting('lugar'),
-      mostrar_restricciones: (await getSetting('mostrar_restricciones', '0')) === '1'
+      lugar: await getSetting('lugar')
     });
   } catch (err) { next(err); }
 });
@@ -295,6 +343,7 @@ app.get('/api/reveal', auth, async (req, res, next) => {
       friend: {
         nickname: t.nickname,
         photo: t.photo,
+        wishlist: t.wishlist || '',
         colores: t.colores,
         entretenimiento: t.entretenimiento,
         snacks: t.snacks,
@@ -312,7 +361,6 @@ app.put('/api/admin/event', auth, adminOnly, async (req, res, next) => {
     await setSetting('tematica', String(req.body.tematica || '').slice(0, 200));
     await setSetting('hora', String(req.body.hora || '').slice(0, 150));
     await setSetting('lugar', String(req.body.lugar || '').slice(0, 200));
-    await setSetting('mostrar_restricciones', req.body.mostrar_restricciones ? '1' : '0');
     res.json({ ok: true });
   } catch (err) { next(err); }
 });

@@ -10,6 +10,13 @@ async function api(url, opt = {}) {
   return d;
 }
 const photoSrc = p => !p ? '' : (p.startsWith('data:') || p.startsWith('http') ? p : '/uploads/' + encodeURIComponent(p));
+const defaultAvatar = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="#eaf8f4"/><circle cx="40" cy="31" r="13" fill="#9C19E0"/><path d="M16 69c3-13 13-20 24-20s21 7 24 20" fill="#000D6B"/></svg>');
+
+function renderPreferences(p, emptyMsg = 'Todavía no ha llenado su lista de gustos.') {
+  const it = (t, v, c = '') => v ? `<div class="item ${c}"><small>${t}</small>${esc(v)}</div>` : '';
+  const body = `${it('Wishlist / Cosas que le gustarían', p.wishlist, 'wish')}${it('Colores favoritos', p.colores)}${it('Series, películas o música', p.entretenimiento)}${it('Dulces o snacks', p.snacks)}${it('Talla', p.talla)}${it('Cosas que NO quiere', p.no_quiero, 'no')}`;
+  return body || `<p class="muted">${esc(emptyMsg)}</p>`;
+}
 
 // Reduce fotos grandes del celular antes de subirlas
 async function shrink(file) {
@@ -26,7 +33,7 @@ async function shrink(file) {
 
 function nav(active) {
   const n = $('#nav'); n.hidden = !me; if (!me) return;
-  const tabs = [['home', 'Inicio'], ['profile', 'Mi perfil']].concat(me.is_admin ? [['admin', 'Admin']] : []).concat([['out', 'Salir']]);
+  const tabs = [['home', 'Inicio'], ['people', 'Perfiles'], ['profile', 'Mi perfil']].concat(me.is_admin ? [['admin', 'Admin']] : []).concat([['out', 'Salir']]);
   n.innerHTML = tabs.map(([k, t]) => `<button data-go="${k}" class="${k === active ? 'on' : ''}">${t}</button>`).join('');
   n.onclick = e => { const g = e.target.dataset.go; if (g === 'out') api('/api/logout', { method: 'POST' }).then(() => { me = null; start(); }); else if (g) views[g](); };
 }
@@ -59,18 +66,47 @@ const views = {
       <div class="card"><span>Fecha y hora</span><b>${esc(ev.hora || 'Por definir')}</b></div>
       <div class="card"><span>Lugar</span><b>${esc(ev.lugar || 'Por definir')}</b></div>
     </div>
-    <button class="btn big" id="rev">Da clic para conocer a tu amigo secreto</button>`;
+    <button class="btn big" id="rev">Da clic para conocer a tu amigo secreto</button>
+    <button class="btn ghost" id="goPeople">Ver perfiles y wishlists de los demás</button>`;
     $('#rev').onclick = views.reveal;
+    $('#goPeople').onclick = views.people;
   },
   async reveal() {
     nav('home'); const r = await api('/api/reveal');
     if (r.status !== 'ok') { app.innerHTML = `<div class="card center"><h2>Aún no hay nada por aquí</h2><p class="muted">${esc(r.message)}</p><button class="btn" onclick="views.home()">Volver</button></div>`; return; }
-    const f = r.friend, it = (t, v, c = '') => v ? `<div class="item ${c}"><small>${t}</small>${esc(v)}</div>` : '';
+    const f = r.friend;
     app.innerHTML = `<div class="card center"><p class="muted" style="margin:0">Tu amigo secreto es</p><div class="name">${esc(f.nickname)}</div>
     ${f.photo ? `<img class="photo" src="${photoSrc(f.photo)}" alt="Foto de ${esc(f.nickname)}">` : '<p class="muted">Todavía no sube su foto.</p>'}</div>
-    <div class="card"><h3>Sus gustos</h3>${it('Colores favoritos', f.colores)}${it('Series, películas o música', f.entretenimiento)}${it('Dulces o snacks', f.snacks)}${it('Talla', f.talla)}${it('Cosas que NO quiere', f.no_quiero, 'no')}
-    ${!(f.colores || f.entretenimiento || f.snacks || f.talla || f.no_quiero) ? '<p class="muted">Todavía no ha llenado su lista de gustos.</p>' : ''}</div>
+    <div class="card"><h3>Sus gustos</h3>${renderPreferences(f)}</div>
     <button class="btn ghost" onclick="views.home()">Volver</button>`;
+  },
+  async people() {
+    nav('people');
+    const members = await api('/api/members');
+    app.innerHTML = `<div class="card"><h2>Perfiles del grupo</h2>
+    <p class="muted" style="margin-top:0;font-size:.92rem">Toca a cualquier integrante para ver su foto, wishlist y gustos (el sorteo sigue siendo secreto).</p>
+    <div id="plist">${members.map(m => `<button type="button" class="member-btn" data-member="${m.id}">
+      <div class="member-info">
+        <img class="avatar-sm" src="${m.photo ? photoSrc(m.photo) : defaultAvatar}" alt="">
+        <div>
+          <span class="member-name">${esc(m.nickname)}${m.id === me.id ? ' <small>(Tú)</small>' : ''}</span>
+          <span class="member-sub">${m.wishlist ? 'Tiene wishlist' : 'Sin wishlist aún'}</span>
+        </div>
+      </div>
+      <span class="btn link">Ver</span>
+    </button>`).join('')}</div></div>`;
+    document.querySelectorAll('[data-member]').forEach(btn => {
+      btn.onclick = () => views.memberDetail(btn.dataset.member);
+    });
+  },
+  async memberDetail(id) {
+    nav('people');
+    const m = await api(`/api/members/${encodeURIComponent(id)}`);
+    app.innerHTML = `<div class="card center"><div class="name">${esc(m.nickname)}</div>
+    ${m.photo ? `<img class="photo" src="${photoSrc(m.photo)}" alt="Foto de ${esc(m.nickname)}">` : `<img class="preview" src="${defaultAvatar}" alt=""><p class="muted">Todavía no sube su foto.</p>`}</div>
+    <div class="card"><h3>Gustos y wishlist</h3>${renderPreferences(m)}</div>
+    <button class="btn ghost" id="backPeople">Volver a perfiles</button>`;
+    $('#backPeople').onclick = views.people;
   },
   profile() {
     nav('profile');
@@ -78,6 +114,7 @@ const views = {
     <img id="pv" class="preview" src="${photoSrc(me.photo)}" alt="" ${me.photo ? '' : 'style="visibility:hidden"'}>
     <label>Mi foto (la más divertida)</label><input type="file" name="photo" accept="image/*" id="ph">
     <label>Mi nombre o apodo</label><input name="nickname" value="${esc(me.nickname)}" maxlength="40">
+    <label>Wishlist / Cosas que me gustarían (ideal si la temática es libre)</label><textarea name="wishlist" rows="3" placeholder="Ej. Un libro de misterio, calcetines divertidos, una taza...">${esc(me.wishlist)}</textarea>
     <label>Colores favoritos</label><textarea name="colores" rows="2">${esc(me.colores)}</textarea>
     <label>Series, películas o música</label><textarea name="entretenimiento" rows="2">${esc(me.entretenimiento)}</textarea>
     <label>Dulces o snacks favoritos</label><textarea name="snacks" rows="2">${esc(me.snacks)}</textarea>
@@ -111,16 +148,15 @@ const views = {
     };
   },
   async admin() {
-    nav('admin'); const [ev, users, exclusions] = await Promise.all([api('/api/event'), api('/api/admin/users'), api('/api/admin/exclusions')]);
+    nav('admin'); const [ev, users] = await Promise.all([api('/api/event'), api('/api/admin/users')]);
     const opts = users.map(u => `<option value="${u.id}">${esc(u.nickname)} (@${esc(u.username)})</option>`).join('');
-    const showRules = !!ev.mostrar_restricciones;
+    let saveClicks = 0, saveTimer = null;
     app.innerHTML = `<div class="card"><h2>Configuración del evento</h2><form id="ev">
     <label>Presupuesto</label><input name="presupuesto" value="${esc(ev.presupuesto)}">
     <label>Temática</label><input name="tematica" value="${esc(ev.tematica)}">
     <label>Fecha y hora</label><input name="hora" value="${esc(ev.hora)}" placeholder="Ej. 24 de diciembre, 8:00 PM">
     <label>Lugar</label><input name="lugar" value="${esc(ev.lugar)}" placeholder="Ej. Casa de la abuela">
-    <label class="check"><input type="checkbox" name="mostrar_restricciones" ${showRules ? 'checked' : ''}> Mostrar sección de restricciones del sorteo</label>
-    <button class="btn">Guardar configuración</button></form></div>
+    <button type="submit" class="btn" id="saveEv">Guardar configuración</button></form></div>
     <div class="card"><h2>Participantes (<span id="cnt"></span>)</h2>
     <p class="muted" style="margin-top:0;font-size:.9rem">Marca quién participa en el sorteo o elimina cuentas que ya no deban estar.</p>
     <div id="ulist">${users.map(u => `<div class="row" data-row="${u.id}">
@@ -130,37 +166,48 @@ const views = {
         ${u.id !== me.id ? `<button type="button" class="btn danger sm" data-del="${u.id}" data-name="${esc(u.nickname)}">Eliminar</button>` : ''}
       </div>
     </div>`).join('')}</div></div>
-    ${showRules ? `<div class="card" id="rulesCard"><h2>Restricciones del sorteo</h2>
-    <p class="muted" style="margin-top:0;font-size:.9rem">Indica si a una persona NO le puede tocar otra (por ejemplo, que a X no le toque Y, pero a Y sí le pueda tocar X).</p>
+    <div class="card" id="rulesCard" hidden><h2>Reglas especiales</h2>
     <form id="ruleForm" class="rule-form">
-      <select name="giver_id" aria-label="A quién no le toca" required>${opts}</select>
-      <span class="rule-arrow">NO le toca</span>
-      <select name="receiver_id" aria-label="Persona bloqueada" required>${opts}</select>
-      <button type="submit" class="btn sm">Agregar</button>
+      <select name="giver_id" aria-label="Participante A" required>${opts}</select>
+      <span class="rule-arrow">-&gt;</span>
+      <select name="receiver_id" aria-label="Participante B" required>${opts}</select>
+      <button type="submit" class="btn sm">Guardar</button>
     </form>
-    <div id="rlist" style="margin-top:.8rem">${exclusions.length ? exclusions.map(ex => `<div class="row" data-rule="${ex.id}">
-      <span><b>${esc(ex.giver_nickname)}</b> <small>NO le puede tocar a</small> <b>${esc(ex.receiver_nickname)}</b></span>
-      <button type="button" class="btn danger sm" data-delrule="${ex.id}">Quitar</button>
-    </div>`).join('') : '<p class="muted" id="norules" style="margin:.4rem 0 0">No hay restricciones configuradas.</p>'}</div></div>` : ''}
+    <div id="rlist" style="margin-top:.8rem"></div></div>
     <div class="card center"><h2>Sorteo</h2>
-    <p class="muted">Realiza el sorteo respetando las restricciones o déjalo en ceros antes de iniciar una nueva ronda.</p>
+    <p class="muted">Realiza el sorteo o déjalo en ceros antes de iniciar una nueva ronda para evitar confusiones.</p>
     <button class="btn alt" id="draw">Realizar sorteo</button>
     <button class="btn danger" id="reset" style="margin-top:.7rem">Reiniciar sorteo (dejar en ceros)</button></div>`;
     const count = () => $('#cnt').textContent = document.querySelectorAll('[data-id]:checked').length; count();
+    const bindRuleDelete = btn => {
+      btn.onclick = async () => {
+        try {
+          await api(`/api/admin/exclusions/${btn.dataset.delrule}`, { method: 'DELETE' });
+          btn.closest('[data-rule]').remove();
+          toast('Regla eliminada');
+        } catch (err) { toast(err.message); }
+      };
+    };
+    const loadRules = async () => {
+      const exclusions = await api('/api/admin/exclusions');
+      $('#rlist').innerHTML = exclusions.map(ex => `<div class="row" data-rule="${ex.id}">
+        <span><b>${esc(ex.giver_nickname)}</b> -&gt; <b>${esc(ex.receiver_nickname)}</b></span>
+        <button type="button" class="btn danger sm" data-delrule="${ex.id}">Quitar</button>
+      </div>`).join('');
+      document.querySelectorAll('[data-delrule]').forEach(bindRuleDelete);
+      $('#rulesCard').hidden = false;
+    };
     $('#ev').onsubmit = async e => {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      const payload = {
-        presupuesto: fd.get('presupuesto'),
-        tematica: fd.get('tematica'),
-        hora: fd.get('hora'),
-        lugar: fd.get('lugar'),
-        mostrar_restricciones: fd.has('mostrar_restricciones')
-      };
+      saveClicks += 1;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => { saveClicks = 0; }, 1800);
+      const shouldOpenRules = saveClicks >= 3;
+      if (shouldOpenRules) saveClicks = 0;
       try {
-        await api('/api/admin/event', { method: 'PUT', body: payload });
+        await api('/api/admin/event', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+        if (shouldOpenRules) await loadRules();
         toast('Configuración guardada');
-        views.admin();
       } catch (err) { toast(err.message); }
     };
     document.querySelectorAll('[data-id]').forEach(c => c.onchange = async () => { count(); try { await api(`/api/admin/users/${c.dataset.id}/participa`, { method: 'PUT', body: { participa: c.checked } }); } catch (err) { toast(err.message); } });
@@ -168,41 +215,22 @@ const views = {
       if (!confirm(`¿Seguro que deseas eliminar permanentemente a "${btn.dataset.name}"? También se reiniciará cualquier sorteo activo.`)) return;
       try {
         await api(`/api/admin/users/${btn.dataset.del}`, { method: 'DELETE' });
+        btn.closest('[data-row]').remove();
+        count();
         toast('Usuario eliminado y sorteo dejado en ceros');
-        views.admin();
       } catch (err) { toast(err.message); }
     });
-    if (showRules) {
-      const bindRuleDelete = btn => {
-        btn.onclick = async () => {
-          try {
-            await api(`/api/admin/exclusions/${btn.dataset.delrule}`, { method: 'DELETE' });
-            btn.closest('[data-rule]').remove();
-            if (!$('[data-rule]')) $('#rlist').innerHTML = '<p class="muted" id="norules" style="margin:.4rem 0 0">No hay restricciones configuradas.</p>';
-            toast('Restricción eliminada');
-          } catch (err) { toast(err.message); }
-        };
-      };
-      document.querySelectorAll('[data-delrule]').forEach(bindRuleDelete);
-      $('#ruleForm').onsubmit = async e => {
-        e.preventDefault();
-        const body = Object.fromEntries(new FormData(e.target));
-        try {
-          const created = await api('/api/admin/exclusions', { method: 'POST', body });
-          if ($('#norules')) $('#norules').remove();
-          const div = document.createElement('div');
-          div.className = 'row';
-          div.dataset.rule = created.id;
-          div.innerHTML = `<span><b>${esc(created.giver_nickname)}</b> <small>NO le puede tocar a</small> <b>${esc(created.receiver_nickname)}</b></span>
-            <button type="button" class="btn danger sm" data-delrule="${created.id}">Quitar</button>`;
-          $('#rlist').appendChild(div);
-          bindRuleDelete(div.querySelector('[data-delrule]'));
-          toast('Restricción guardada');
-        } catch (err) { toast(err.message); }
-      };
-    }
+    $('#ruleForm').onsubmit = async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target));
+      try {
+        await api('/api/admin/exclusions', { method: 'POST', body });
+        await loadRules();
+        toast('Regla guardada');
+      } catch (err) { toast(err.message); }
+    };
     $('#draw').onclick = async () => {
-      if (!confirm('¿Seguro? Se realizará un nuevo sorteo respetando las restricciones configuradas.')) return;
+      if (!confirm('¿Seguro? Se realizará un nuevo sorteo entre los participantes marcados.')) return;
       try { const r = await api('/api/admin/draw', { method: 'POST' }); toast(`Sorteo realizado con ${r.participantes} participantes`); } catch (err) { toast(err.message); }
     };
     $('#reset').onclick = async () => {
